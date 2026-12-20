@@ -190,18 +190,25 @@ scripts/             public_daemon.py (opcionális helyi tunnel+frissítő démo
 tests/               pytest tesztek
 ```
 
-## Jelenlegi állapot (2026-12-19)
+## Jelenlegi állapot (2026-12-20, GitHub Pages)
 
-- 119 link a `linkek.md`-ben → 119 source YAML, mind a 119 feed legenerálva (472 item).
-- Doctor: 119/119 sikeres feltérképezés, 0 hiba; 39 natív feed (a Doctor csak nem üres,
-  érvényes feedet fogad el), 79 listaoldal-mintával megoldható, 0 kézi szelektoros.
-- Minden generált feed érvényes XML (feedparser: 0 bozo), mindegyikben van `<content:encoded>`,
-  `pubDate`, `guid`; a szerző 438/472, a kép 429/472 itemnél jelen van (a többi oldal nem közöl ilyet).
-- 4 átfedő link két-két rovatfeed között (gsplus-extralife/tarsasjatekok, hvg-amu-ajanlo/szemle) –
-  ezek az oldalak saját listája miatt természetes átfedések.
+- 119 link a `linkek.md`-ben → 119 source YAML; a GitHub Pages-en mind a 119 feed elérhető
+  (`opml.xml`, `feeds/<id>.xml`) és az összesítő `all.xml` (237 cikk, mind a 119 forrás legalább
+  egyszer szerepel benne, link szerint deduplikálva).
+- Állapot a `state` ágon: 854 item; a GitHub Actions első futása 382 új itemet dolgozott fel.
+- Utolsó státusz a Pages-en: 115/119 forrás `ok`, 4 `error`, 0 még-nem-futott. A frissítő workflow
+  ettől még sikeresen lefut és közzétesz (a hibás források megőrzik a korábbi cikkeiket).
+- Doctor (helyi hálózatról): 119/119 sikeres, 39 natív feed, 79 listaoldal-minta, 0 kézi szelektor.
+- Tesztek: 47 passed (`pytest`), a tesztek lefedik a feed/OPML/összesítő/telefon oldal renderelést is.
 - Ismert korlátok:
-  - Az `artmagazin*` oldalak korábban időszakos Cloudflare 403-at adtak; a legutóbbi Doctor-futás
-    már 200-zal tért vissza rájuk, így jelenleg listából működnek.
+  - GitHub Actions runnerről 4 forrás oldala elérhetetlen/eltérő: `euronews-hu-utazas-destinations`
+    és `euronews-hu-utazas-travel-news` (HTTP 406), `kepmas-kultura` (HTTP 403), valamint
+    `kavehazak-magazin` (a statikus listaoldalon nincs elég cikklink). Ezek a feedek a Pages-en
+    láthatók a korábbi cikkekkel, de amíg a GitHub runnerét blokkolják, nem frissülnek; helyi
+    hálózatról a teljes `run` 119/119 forráson hibátlan volt.
+  - A GitHub ütemezett workflow-ja 15 percenként indul, de terhelés alatt néhány percet késhet;
+    a források saját alap-intervalluma 30 perc (hiba/üresség után növekvő backoff).
+  - Az `artmagazin*` oldalak korábban időszakos Cloudflare 403-at adtak, most listából működnek.
   - Néhány oldal (pl. SPA/JS-render) csak nehezebben elemezhető; ilyenkor `article_selector` vagy
     `list_selector` kézi megadása segít.
   - A `robots.txt` tiltását tiszteletben tartjuk (`--no-robots` kikapcsolja).
