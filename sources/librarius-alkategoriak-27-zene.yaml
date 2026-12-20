@@ -1,0 +1,33 @@
+id: librarius-alkategoriak-27-zene
+url: https://librarius.hu/category/alkategoriak/27-zene/
+title: librarius – alkategoriak / zene
+group: librarius
+enabled: true
+language: hu
+mode: auto
+feed_url: https://librarius.hu/category/alkategoriak/27-zene/feed
+refresh_minutes: 30
+max_items: 60
+max_new_items: 12
+render: false
+list_selector: null
+article_selector: null
+date_selector: null
+author_selector: null
+membership_check: true
+notes: null
+discovered:
+  checked_at: '2026-12-19T14:27:08.487177+00:00'
+  status: 200
+  feed_source: declared
+  feed_url_used: https://librarius.hu/category/alkategoriak/27-zene/feed
+  feed_candidates: 3
+  rejected_root_feeds: 2
+  list_candidates: 30
+  jsonld: true
+  article_ld: false
+  meta_date: false
+  js_suspected: false
+  sitemap: true
+  notes:
+  - natív feed (declared)

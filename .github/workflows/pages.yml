@@ -1,0 +1,89 @@
+name: Feedek frissítése
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 15 percenként indul; a források saját ütemezése (30 perc + backoff) dönti el,
+    # melyik forrás frissül ténylegesen.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kód letöltése
+        uses: actions/checkout@v4
+
+      - name: Python beállítása
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Függőségek telepítése
+        run: pip install -e .
+
+      - name: Korábbi állapot (rss.db) letöltése a state ágról
+        run: |
+          mkdir -p data
+          if git ls-remote --exit-code --heads origin state >/dev/null 2>&1; then
+            git fetch --depth=1 origin state
+            git show FETCH_HEAD:data/rss.db > data/rss.db
+            echo "state betöltve ($(stat -c%s data/rss.db) byte)"
+          else
+            echo "még nincs state ág – üres adatbázisból indulunk"
+          fi
+
+      - name: Feedek frissítése
+        continue-on-error: true
+        env:
+          RSSGEN_BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/feeds
+        run: python -m app run --due-only --quiet --max-new 4 --concurrency 8 --host-interval 0.7
+
+      - name: Állapot mentése a state ágra
+        if: always()
+        env:
+          STATE_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if [ ! -f data/rss.db ]; then echo "nincs menthető állapot"; exit 0; fi
+          TMP="$RUNNER_TEMP/state-repo"
+          rm -rf "$TMP" && mkdir -p "$TMP/data"
+          cp data/rss.db "$TMP/data/rss.db"
+          cd "$TMP"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/rss.db
+          git commit -q -m "állapot: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push --force "https://x-access-token:${STATE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/state
+
+      - name: GitHub Pages konfigurálása
+        uses: actions/configure-pages@v5
+
+      - name: Kész oldal feltöltése
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Közzététel GitHub Pages-en
+        id: deployment
+        uses: actions/deploy-pages@v4

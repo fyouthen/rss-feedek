@@ -1,0 +1,33 @@
+id: masfelfok-klimavaltozas-es-magyarorszag
+url: https://masfelfok.hu/category/klimavaltozas-es-magyarorszag/
+title: masfelfok – klimavaltozas es magyarorszag
+group: null
+enabled: true
+language: hu
+mode: auto
+feed_url: https://masfelfok.hu/category/klimavaltozas-es-magyarorszag/feed
+refresh_minutes: 30
+max_items: 60
+max_new_items: 12
+render: false
+list_selector: null
+article_selector: null
+date_selector: null
+author_selector: null
+membership_check: true
+notes: null
+discovered:
+  checked_at: '2026-12-19T14:27:11.196313+00:00'
+  status: 200
+  feed_source: declared
+  feed_url_used: https://masfelfok.hu/category/klimavaltozas-es-magyarorszag/feed
+  feed_candidates: 3
+  rejected_root_feeds: 2
+  list_candidates: 12
+  jsonld: false
+  article_ld: false
+  meta_date: false
+  js_suspected: false
+  sitemap: true
+  notes:
+  - natív feed (declared)

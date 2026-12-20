@@ -1,0 +1,33 @@
+id: filmtekercs-sorozat
+url: https://www.filmtekercs.hu/rovat/sorozat
+title: filmtekercs – sorozat
+group: filmtekercs
+enabled: true
+language: hu
+mode: auto
+feed_url: https://www.filmtekercs.hu/rovat/sorozat/feed
+refresh_minutes: 30
+max_items: 60
+max_new_items: 12
+render: false
+list_selector: null
+article_selector: null
+date_selector: null
+author_selector: null
+membership_check: true
+notes: null
+discovered:
+  checked_at: '2026-12-19T14:26:38.601169+00:00'
+  status: 200
+  feed_source: declared
+  feed_url_used: https://www.filmtekercs.hu/rovat/sorozat/feed
+  feed_candidates: 2
+  rejected_root_feeds: 1
+  list_candidates: 10
+  jsonld: true
+  article_ld: false
+  meta_date: false
+  js_suspected: false
+  sitemap: true
+  notes:
+  - natív feed (declared)

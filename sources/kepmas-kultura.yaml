@@ -1,0 +1,33 @@
+id: kepmas-kultura
+url: https://kepmas.hu/hu/kultura
+title: kepmas – kultura
+group: null
+enabled: true
+language: hu
+mode: auto
+feed_url: null
+refresh_minutes: 30
+max_items: 60
+max_new_items: 12
+render: false
+list_selector: null
+article_selector: null
+date_selector: null
+author_selector: null
+membership_check: true
+notes: null
+discovered:
+  checked_at: '2026-12-19T14:26:57.289880+00:00'
+  status: 200
+  feed_source: null
+  feed_url_used: null
+  feed_candidates: 0
+  rejected_root_feeds: 0
+  list_candidates: 17
+  jsonld: true
+  article_ld: false
+  meta_date: false
+  js_suspected: false
+  sitemap: false
+  notes:
+  - listaoldal-minta (17 link)

@@ -1,0 +1,30 @@
+services:
+  rssgen:
+    build: .
+    command:
+      - rssgen
+      - run
+      - --loop
+      - --poll
+      - "60"
+      - --concurrency
+      - "8"
+      - --host-interval
+      - "0.7"
+    environment:
+      # éles használatnál állítsd a nyilvános URL-re, pl. https://rss.example.com/feeds
+      RSSGEN_BASE_URL: ${RSSGEN_BASE_URL:-http://localhost:8080/feeds}
+    volumes:
+      - ./sources:/app/sources
+      - ./data:/app/data
+      - ./public:/app/public
+      - ./reports:/app/reports
+    restart: unless-stopped
+
+  web:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./public:/usr/share/nginx/html:ro
+    restart: unless-stopped

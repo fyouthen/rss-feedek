@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rssgen"
+version = "0.1.0"
+description = "Linkekből automatikusan, veszteségmentesen generált RSS feedek (hibrid: natív feed + listaoldal-kinyerés)."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "httpx>=0.27",
+    "selectolax>=0.3",
+    "trafilatura>=1.8",
+    "feedparser>=6.0",
+    "PyYAML>=6.0",
+    "python-dateutil>=2.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+rssgen = "app.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

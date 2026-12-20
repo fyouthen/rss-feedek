@@ -1,0 +1,33 @@
+id: technokrata-kutyuk-smart-home
+url: https://www.technokrata.hu/kutyuk/smart-home/
+title: technokrata – kutyuk / smart home
+group: technokrata
+enabled: true
+language: hu
+mode: auto
+feed_url: https://www.technokrata.hu/kutyuk/smart-home/feed
+refresh_minutes: 30
+max_items: 60
+max_new_items: 12
+render: false
+list_selector: null
+article_selector: null
+date_selector: null
+author_selector: null
+membership_check: true
+notes: null
+discovered:
+  checked_at: '2026-12-19T14:27:58.619943+00:00'
+  status: 200
+  feed_source: path-probe
+  feed_url_used: https://www.technokrata.hu/kutyuk/smart-home/feed
+  feed_candidates: 2
+  rejected_root_feeds: 2
+  list_candidates: 14
+  jsonld: true
+  article_ld: false
+  meta_date: false
+  js_suspected: false
+  sitemap: false
+  notes:
+  - natív feed (path-probe)
