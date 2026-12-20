@@ -33,7 +33,8 @@ A legfrissebb generált oldal: https://fyouthen.github.io/rss-feedek/index.html
 - **Adaptív frissítés:** alap 30 perc, üres/hibás futások után növekvő várakozás, `--due-only` / `--loop` mód.
 - **Per-source felülírások** YAML-ban (`list_selector`, `article_selector`, `date_selector`,
   `author_selector`, `feed_url`, `refresh_minutes`, `max_items`, …) – a `doctor`/`init` sosem írja felül őket.
-- **Statikus kimenet:** `public/feeds/<id>.xml`, `public/opml.xml`, `public/all.xml` (mindent egyben),
+- **Statikus kimenet:** `public/feeds/<id>.xml`, `public/opml.xml` (és `rss-feedek.opml`),
+  `public/rss-feedek-flat.opml` (csoportok nélküli OPML), `public/all.xml` (mindent egyben),
   `public/telefon.html` (telefonos beállítás), `public/status.json`, `public/status.html`,
   `public/index.html` – bármilyen statikus tárhelyről kiszolgálható.
 - **Kombinált feed:** `all.xml` a 119 forrásból a legfrissebb cikkeket adja egyetlen feedben (forrás szerint
@@ -72,6 +73,7 @@ Telepítés után a `rssgen` console script is használható (`.venv/bin/rssgen 
 | `doctor [--only minta...]` | Minden forrás feltérképezése, `feed_url` auto-kitöltése, `reports/doctor.md` + `doctor.json`. |
 | `run [--only minta...] [--max-new N] [--due-only] [--loop]` | Források feldolgozása és a feedek + OPML + státusz generálása. |
 | `render` | Csak a kimenet újragenerálása a DB-ből (hálózat nélkül). |
+| `reextract [--only minta...]` | Minden tárolt item újraletöltése és újrakinyerése a cikkoldalról (tartalmi javítások után); a nem cikkoldalnak bizonyuló itemek törlése és kiszűrt linkként jelölése. |
 | `status` | Táblázatos állapot: mód, utolsó státusz, item szám, utolsó siker, hiba. |
 | `serve [--port 8000] [--host 127.0.0.1]` | A `public/` statikus kiszolgálása; `--host 0.0.0.0` a helyi hálózatról is elérhetővé teszi. |
 
@@ -105,7 +107,12 @@ de a globális OPML/státusz ilyenkor is minden forrásra újragenerálódik.
 - `doctor` csak akkor tölti ki automatikusan a `feed_url`-t, ha az oldal deklarált, a szekcióhoz
   tartozó feedet ad meg (a site-wide gyökér feedeket kategóriaoldalaknál elutasítja), vagy ha
   szekció-szintű feed-próba sikeres. Lista módban a cikkoldalakat a listaoldal mintájából nyeri ki,
-  majd a `membership_check` alapján szűri.
+  majd a `membership_check` alapján szűri. Ha a listaoldal JS-ből tölti a cikkeket (pl. WordPress
+  REST API vagy sitemap), a `list_api_url` adható meg: ilyenkor a lista mód a JSON/XML végpontból
+  veszi a linkeket (több URL szóközzel elválasztva is megadható; sitemapnál a `lastmod` szerint
+  csökkenő sorrendben, a forrás szekciójára szűrve).
+  A lista mód a statikus oldalakat (tanácsadó központ, GYIK, impresszum, kategórialista stb.)
+  `is_article_page` ellenőrzéssel kiszűri, és a kiszűrt linkeket `skipped_links`-ként tárolja.
 
 ### Forrás YAML példa
 
@@ -123,6 +130,7 @@ max_items: 60
 max_new_items: 12
 render: false
 list_selector: null     # pl. "main .article-list a"
+list_api_url: null      # pl. WordPress REST API JSON lista végpont
 article_selector: null  # pl. "article .entry-content"
 date_selector: null     # pl. ".datum"
 author_selector: null   # pl. ".byline a"
@@ -136,14 +144,22 @@ hiba + lista fallback esetét, illetve a kikapcsolt hozzáférés-ellenőrzést.
 
 ## RSS olvasóba importálás
 
-- **OPML:** `https://fyouthen.github.io/rss-feedek/opml.xml` → importáld az olvasóba (ha az app
-  OPML URL-t támogat) vagy mentsd le fájlként; csoportok megőrződnek, a 17 csoport nélküli link
-  gyökér szinten jelenik meg.
+- **OPML:** `https://fyouthen.github.io/rss-feedek/rss-feedek.opml` (ugyanaz, mint az `opml.xml`)
+  → importáld az olvasóba (ha az app OPML URL-t támogat) vagy mentsd le fájlként. A csoportok
+  megőrződnek; a csoport nélküli források a domain-márkájuk szerinti csoportba kerülnek.
+  Ha egy olvasó nem kezeli a csoportokat, használd a lapos változatot:
+  `https://fyouthen.github.io/rss-feedek/rss-feedek-flat.opml`.
 - **Egyetlen feed (egy URL beillesztése):** `https://fyouthen.github.io/rss-feedek/all.xml`.
 - **Egyedi feed:** `https://fyouthen.github.io/rss-feedek/feeds/<source-id>.xml`.
 - **Telefonos segédoldal:** `https://fyouthen.github.io/rss-feedek/telefon.html` (másolás gombokkal).
 - A feedekben lévő linkek a `--base-url` alapján épülnek fel, ezért más domainen
   `--base-url https://<host>/feeds` (vagy `RSSGEN_BASE_URL`) szükséges a `run`/`render` előtt.
+- **NetNewsWire:** `File → Import Subscriptions…` az OPML fájllal (119 külön feed jelenik meg,
+  csoportokkal); ne az `all.xml`-t importáld, ha külön feedeket szeretnél.
+- **CommaFeed / feeeed:** az OPML-t az „Import OPML” funkcióval töltsd be (nem az „Add feed”
+  mezőbe). Ha a feedek megjelennek, de nem hoznak cikket, a feednézet hibajelzése és a
+  „Fetch all my feeds now” gomb segít; a lapos OPML-lel ellenőrizhető, hogy a csoportosítás nem
+  okoz-e problémát.
 
 ## Közzététel
 

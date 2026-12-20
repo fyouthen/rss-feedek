@@ -6,6 +6,9 @@ from app.extract import (
     clean_title,
     extract_article,
     extract_list_candidates,
+    is_article_page,
+    is_junk_image_url,
+    parse_list_api,
 )
 from app.models import Source
 
@@ -214,3 +217,124 @@ def test_extract_article_ignores_login_modal_h1():
     </body></html>"""
     art = extract_article(html, "https://hellohungary.hu/kultura/ket-magyar-var", None)
     assert art.title == "Két magyar vár építése"
+
+
+def test_clean_content_html_removes_related_support_and_share_blocks():
+    html = """
+    <div class="support_block"><p>Keresünk 1.000 rendszeres támogatót!</p></div>
+    <p>Valódi cikk bekezdés.</p>
+    <div class="related-posts"><a href="/masik">Kapcsolódó cikk</a></div>
+    <div><h2>Kapcsolódó cikkek</h2><ul><li><a href="/x">X</a></li></ul></div>
+    <div class="newsletter-box">Iratkozz fel hírlevelünkre!</div>
+    <p>Második bekezdés.</p>
+    <p>ITT MEGOSZTHATOD:</p>
+    """
+    out, _ = clean_content_html(html, "https://example.hu/cikk/1")
+    assert "Valódi cikk bekezdés" in out and "Második bekezdés" in out
+    assert "Keresünk 1.000" not in out
+    assert "Kapcsolódó cikk" not in out
+    assert "Iratkozz fel" not in out
+    assert "ITT MEGOSZTHATOD" not in out
+
+
+def test_is_junk_image_url_and_extract_article_filters_junk_images():
+    assert is_junk_image_url("https://example.hu/static/logo.png") is True
+    assert is_junk_image_url("https://example.hu/img/banner-fo.jpg") is True
+    assert is_junk_image_url("https://example.hu/kepek/cikk-foto.jpg") is False
+    html = """<html><head>
+    <meta property="og:title" content="Teszt cikk a képekről">
+    <meta property="og:type" content="article">
+    <meta property="article:published_time" content="2026-11-13T06:00:00+00:00">
+    <meta property="og:image" content="https://example.hu/static/logo.png">
+    </head><body><article><h1>Teszt cikk a képekről</h1>
+    <p>""" + ("Ez egy hosszú cikk szövege a képekről. " * 12) + """</p>
+    <p><img src="/kepek/cikk-foto.jpg" alt="fotó"><img src="/static/logo.png" alt="logó"></p>
+    </article></body></html>"""
+    art = extract_article(html, "https://example.hu/cikk/teszt", None)
+    assert "cikk-foto.jpg" in art.content_html
+    assert "logo.png" not in art.content_html
+    assert art.image_url != "https://example.hu/static/logo.png"
+    assert "https://example.hu/kepek/cikk-foto.jpg" in art.images
+
+
+def test_extract_article_clamps_future_date_to_now():
+    from app.util import utcnow
+
+    html = """<html><head>
+    <meta property="og:title" content="Jövőbeli cikk">
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article",
+      "headline":"Jövőbeli cikk","datePublished":"2099-12-21T22:25:15+0100"}</script>
+    </head><body><article><h1>Jövőbeli cikk</h1>
+    <p>""" + ("Ez egy hosszú cikk szövege. " * 12) + """</p></article></body></html>"""
+    art = extract_article(html, "https://example.hu/cikk/jovo", None)
+    assert art.published_at is not None
+    assert art.published_at <= utcnow()
+
+
+def test_is_article_page_rejects_static_website_page():
+    static_html = """<html><head><meta property="og:type" content="website">
+    <title>Tanácsadó Központ</title></head><body><main><h1>Tanácsadó Központ</h1>
+    <p>""" + ("Bemutatkozó szöveg a szakértőinkről. " * 20) + """</p></main></body></html>"""
+    static_art = extract_article(static_html, "https://example.hu/tanacsadokozpont", None)
+    assert is_article_page(static_art) is False
+
+    # og:type=website, de van dátum és érdemi szöveg (pl. jelenkor.net) -> cikk
+    website_article_html = """<html><head><meta property="og:type" content="website">
+    <meta property="date" content="2026-11-28T08:00:00+00:00">
+    <title>Jelenkor | Cikk</title></head><body><article>
+    <p>""" + ("Ez egy hosszú cikk szövege. " * 20) + """</p></article></body></html>"""
+    website_art = extract_article(website_article_html, "https://jelenkor.net/kulfold/4414/cikk", None)
+    assert website_art.published_at is not None
+    assert is_article_page(website_art) is True
+
+    article_html = """<html><head><meta property="og:type" content="article">
+    <meta property="article:published_time" content="2026-11-13T06:00:00+00:00">
+    <title>Cikk</title></head><body><article><h1>Cikk</h1>
+    <p>""" + ("Ez egy hosszú cikk szövege. " * 12) + """</p></article></body></html>"""
+    art = extract_article(article_html, "https://example.hu/cikk/1", None)
+    assert is_article_page(art) is True
+
+
+def test_extract_list_candidates_prefers_source_section_cluster():
+    magazin = "".join(
+        f'<a href="/magazin/cikk-{i}-hosszu-slug">{i}. magazin cikk</a>' for i in range(3)
+    )
+    menu = "".join(
+        f'<a href="/menu-{i}-oldal">{i}. menüpont</a>' for i in range(6)
+    )
+    html = f"<html><body><nav>{menu}</nav><main>{magazin}</main></body></html>"
+    cands = extract_list_candidates(html, "https://example.hu/magazin/")
+    urls = [c.url for c in cands]
+    assert len(urls) == 3
+    assert all("/magazin/" in u for u in urls)
+
+
+def test_parse_list_api_wordpress_json():
+    payload = json.dumps([
+        {"link": "https://example.hu/magazin/elso/", "title": {"rendered": "Első &#8211; cikk"}},
+        {"link": "https://example.hu/magazin/masodik/", "title": {"rendered": "<b>Második</b> cikk"}},
+        {"link": "https://example.hu/magazin/elso/", "title": {"rendered": "Dupla"}},
+    ])
+    cands = parse_list_api(payload, "https://example.hu/magazin/")
+    assert [c.url for c in cands] == [
+        "https://example.hu/magazin/elso",
+        "https://example.hu/magazin/masodik",
+    ]
+    assert cands[0].title == "Első – cikk"
+    assert cands[1].title == "Második cikk"
+    assert parse_list_api("nem json", "https://example.hu") == []
+
+
+def test_parse_list_api_sitemap_filters_section_and_sorts_by_lastmod():
+    sitemap = """<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://example.hu/magazin/</loc><lastmod>2026-01-01T00:00:00+00:00</lastmod></url>
+      <url><loc>https://example.hu/magazin/regi-cikk/</loc><lastmod>2025-01-01T00:00:00+00:00</lastmod></url>
+      <url><loc>https://example.hu/magazin/uj-cikk/</loc><lastmod>2026-08-04T09:50:43+00:00</lastmod></url>
+      <url><loc>https://example.hu/rolunk/</loc><lastmod>2026-09-01T00:00:00+00:00</lastmod></url>
+    </urlset>"""
+    cands = parse_list_api(sitemap, "https://example.hu/magazin/")
+    assert [c.url for c in cands] == [
+        "https://example.hu/magazin/uj-cikk",
+        "https://example.hu/magazin/regi-cikk",
+    ]

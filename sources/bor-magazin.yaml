@@ -11,10 +11,11 @@ max_items: 60
 max_new_items: 12
 render: false
 list_selector: null
+list_api_url: https://bor.hu/page-sitemap2.xml https://bor.hu/page-sitemap.xml
 article_selector: null
 date_selector: null
 author_selector: null
-membership_check: true
+membership_check: false
 notes: null
 discovered:
   checked_at: '2026-12-19T14:26:37.544194+00:00'

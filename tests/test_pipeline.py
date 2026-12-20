@@ -20,6 +20,73 @@ def test_has_specific_section():
     assert not _has_specific_section("https://example.hu")
 
 
+def test_reextract_item_deletes_static_page_and_updates_article(tmp_path: Path):
+    import asyncio
+
+    from app.fetch import Page
+    from app.store import Item
+
+    pipe = Pipeline(tmp_path)
+    try:
+        src = Source(
+            id="src-list",
+            url="https://example.hu/kapcsolataink",
+            title="Src",
+            mode="list",
+            membership_check=False,
+        )
+        static_html = (
+            '<html><head><meta property="og:type" content="website"><title>Központ</title></head>'
+            '<body><main><h1>Központ</h1><p>' + ("Bemutatkozó szöveg a szakértőinkről. " * 20) + "</p></main></body></html>"
+        )
+        article_html = (
+            '<html><head><meta property="og:type" content="article">'
+            '<meta property="article:published_time" content="2099-12-21T22:25:15+0100">'
+            "<title>Új cikk</title></head><body><article><h1>Új cikk</h1><p>"
+            + ("Ez egy hosszú, friss cikk szövege. " * 15)
+            + '</p><p><img src="/kepek/uj.jpg"></p></article></body></html>'
+        )
+
+        class FakeFetcher:
+            def __init__(self, html):
+                self.html = html
+
+            async def get(self, url, **kw):
+                return Page(url=url, status=200, text=self.html, headers={"content-type": "text/html"})
+
+        static_item = Item(
+            source_id=src.id,
+            guid="https://example.hu/tanacsadokozpont",
+            link="https://example.hu/tanacsadokozpont",
+            title="Központ",
+            content_html="<p>régi tartalom</p>",
+            first_seen="2026-11-13T06:00:00+00:00",
+        )
+        status, detail, new_item = asyncio.run(
+            pipe._reextract_item(FakeFetcher(static_html), src, static_item)
+        )
+        assert status == "deleted" and new_item is None
+
+        link_item = Item(
+            source_id=src.id,
+            guid="https://example.hu/cikk/uj",
+            link="https://example.hu/cikk/uj",
+            title="Régi cím",
+            content_html="<p>régi tartalom</p>",
+            first_seen="2026-11-13T06:00:00+00:00",
+        )
+        status, detail, new_item = asyncio.run(
+            pipe._reextract_item(FakeFetcher(article_html), src, link_item)
+        )
+        assert status == "upsert" and new_item is not None
+        assert new_item.guid == link_item.guid and new_item.first_seen == link_item.first_seen
+        assert "friss cikk" in new_item.content_html and "uj.jpg" in new_item.content_html
+        assert new_item.published_at is not None
+        assert from_iso(new_item.published_at) <= utcnow()
+    finally:
+        pipe.close()
+
+
 def test_format_result():
     assert format_result(RunResult(source_id="x", title="X", ok=True, skipped=1)) == ""
     ok = RunResult(source_id="x", title="X", ok=True, new_items=3, strategy="list", elapsed_ms=120)

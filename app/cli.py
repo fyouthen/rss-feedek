@@ -121,6 +121,28 @@ def cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reextract(args: argparse.Namespace) -> int:
+    root = _root(args)
+    pipe = Pipeline(
+        root,
+        base_url=args.base_url,
+        concurrency=args.concurrency,
+        per_host_interval=args.host_interval,
+        respect_robots=not args.no_robots,
+    )
+    progress = None if args.quiet else (lambda msg: print(msg, flush=True))
+    try:
+        stats = pipe.reextract_all(only=args.only, progress=progress)
+    finally:
+        pipe.close()
+    print(
+        f"Reextract kész: {stats['items']} item feldolgozva · frissítve: {stats['updated']} · "
+        f"változatlan: {stats['same']} · törölve: {stats['deleted']} · megtartva: {stats['kept']} · "
+        f"hiba: {stats['errors']}"
+    )
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     root = _root(args)
     pipe = Pipeline(root, base_url=args.base_url)
@@ -201,6 +223,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("render", help="feedek + opml.xml + status újragenerálása a DB-ből")
     sp.set_defaults(func=cmd_render)
+
+    sp = sub.add_parser("reextract", help="minden tárolt item újraletöltése és újrakinyerése a cikkoldalakról")
+    sp.add_argument("--only", nargs="*", help="csak ezek a források (slug vagy cím minta)")
+    sp.add_argument("--concurrency", type=int, default=8)
+    sp.add_argument("--host-interval", type=float, default=0.7)
+    sp.add_argument("--no-robots", action="store_true")
+    sp.add_argument("--quiet", action="store_true")
+    sp.set_defaults(func=cmd_reextract)
 
     sp = sub.add_parser("status", help="források állapota")
     sp.set_defaults(func=cmd_status)

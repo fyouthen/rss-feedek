@@ -76,3 +76,19 @@ def test_state_save_and_all_states(tmp_path: Path):
         assert "src" in store.all_states()
     finally:
         store.close()
+
+
+def test_get_all_items_and_delete_item(tmp_path: Path):
+    store = Store(tmp_path / "rss.db")
+    try:
+        store.upsert_item(_item(guid="https://example.hu/1", title="Első"))
+        store.upsert_item(_item(guid="https://example.hu/2", title="Második"))
+        assert [it.guid for it in store.get_all_items("src")] == [
+            "https://example.hu/1",
+            "https://example.hu/2",
+        ]
+        assert store.delete_item("src", "https://example.hu/1") is True
+        assert store.delete_item("src", "https://example.hu/1") is False
+        assert [it.title for it in store.get_all_items("src")] == ["Második"]
+    finally:
+        store.close()

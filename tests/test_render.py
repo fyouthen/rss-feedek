@@ -9,6 +9,7 @@ from app.render import (
     opml_url_for,
     render_combined_rss,
     render_opml,
+    render_opml_flat,
     render_phone_html,
     render_rss,
     render_status_json,
@@ -79,6 +80,42 @@ def test_render_opml_groups_and_ungrouped():
     assert 'text="gasztro"' in opml
     assert "https://rss.example.com/feeds/a.xml" in opml
     assert 'text="C"' in opml
+    # csoport nélküli forrás a domain-márka csoportjába kerül
+    assert '<outline text="c.hu" title="c.hu">' in opml
+
+    flat = render_opml_flat(sources, "https://rss.example.com/feeds")
+    assert flat.count("<outline ") == 3
+    assert 'text="gasztro"' not in flat
+    assert "https://rss.example.com/feeds/c.xml" in flat
+
+
+def test_media_urls_are_percent_encoded():
+    src = Source(id="enc", url="https://example.hu", title="Enc")
+    url = "https://example.hu/kepek/Xavier világa-borító's.jpg?x=1&y=2"
+    it = _item(source_id="enc", image_url=url, images=[url])
+    xml = render_rss(src, [it], "https://rss.example.com/feeds")
+    assert "%20" in xml and "%C3%A1" in xml and "%27" in xml
+    assert "&amp;y=2" in xml
+    d = feedparser.parse(xml)
+    assert not d.bozo
+    assert d.entries[0].media_content[0]["url"] == (
+        "https://example.hu/kepek/Xavier%20vil%C3%A1ga-bor%C3%ADt%C3%B3%27s.jpg?x=1&y=2"
+    )
+    assert d.entries[0].enclosures[0]["href"] == d.entries[0].media_content[0]["url"]
+
+
+def test_last_build_date_is_now_not_item_date():
+    from datetime import datetime, timezone
+
+    src = Source(id="future", url="https://example.hu", title="Future")
+    it = _item(source_id="future", published_at="2099-12-21T22:25:15+00:00")
+    year = str(datetime.now(timezone.utc).year)
+    for xml in (
+        render_rss(src, [it], "https://rss.example.com/feeds"),
+        render_combined_rss([src], [it], "https://rss.example.com/feeds"),
+    ):
+        assert f"{year}" in xml.split("<lastBuildDate>")[1].split("</lastBuildDate>")[0]
+        assert "2099" not in xml.split("<lastBuildDate>")[1].split("</lastBuildDate>")[0]
 
 
 def test_render_status_json():
@@ -138,8 +175,11 @@ def test_public_urls_and_phone_page():
     srcs = [Source(id="a", url="https://a.hu", title="A")]
     page = render_phone_html(srcs, "https://rss.example.com/feeds")
     assert "https://rss.example.com/all.xml" in page
+    assert "https://rss.example.com/rss-feedek.opml" in page
     assert "https://rss.example.com/opml.xml" in page
+    assert "https://rss.example.com/rss-feedek-flat.opml" in page
     assert "Másolás" in page
+    assert "alagút" not in page and "be van kapcsolva" not in page
 
 
 def test_index_has_feed_autodiscovery_and_phone_has_opml_download():

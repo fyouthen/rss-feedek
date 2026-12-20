@@ -7,17 +7,22 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape as _xml_escape
 
 from .models import Source
 from .store import Item
-from .util import iso, rfc822, utcnow
+from .util import domain_key, iso, rfc822, utcnow
 
 XML_ENTITIES = {'"': "&quot;", "'": "&apos;"}
 
 
 # XML 1.0-ben tiltott vezérlőkarakterek (pl. hibás oldalakból származó \x01)
 _INVALID_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+# RFC 3986-ban érvényes URL-karakterek; a szóközt, ékezetes és egyéb karaktereket
+# percent-encode-oljuk, hogy a feed-validátorok (W3C) ne jelöljék hibásnak a linkeket.
+_URL_SAFE = ":/?#[]@!$&()*+,;=%~-._"
 
 
 def sanitize_xml_text(value: Any) -> str:
@@ -27,6 +32,16 @@ def sanitize_xml_text(value: Any) -> str:
 
 def esc(value: Any) -> str:
     return _xml_escape(sanitize_xml_text(value), XML_ENTITIES)
+
+
+def url_attr(value: Any) -> str:
+    """XML attribútumba írható, percent-encode-olt URL."""
+    raw = sanitize_xml_text(value).strip()
+    if not raw:
+        return ""
+    raw = html.unescape(raw)
+    # a már meglévő %XX sorozatokat ne kódoljuk újra
+    return quote(raw, safe=_URL_SAFE)
 
 
 def cdata(value: Any) -> str:
@@ -69,7 +84,7 @@ def _item_lines(
     pub_dt = datetime.fromisoformat(pub) if pub else now
     lines.append("  <item>")
     lines.append(f"    <title>{esc(it.title or '(cím nélkül)')}</title>")
-    lines.append(f"    <link>{esc(it.link)}</link>")
+    lines.append(f"    <link>{esc(url_attr(it.link))}</link>")
     is_perm = "true" if (it.guid or it.link) == it.link else "false"
     lines.append(f'    <guid isPermaLink="{is_perm}">{esc(it.guid or it.link)}</guid>')
     lines.append(f"    <pubDate>{esc(rfc822(pub_dt))}</pubDate>")
@@ -79,7 +94,7 @@ def _item_lines(
         lines.append(f"    <atom:updated>{esc(it.updated_at)}</atom:updated>")
     if source_info:
         src_title, src_feed = source_info
-        lines.append(f'    <source url="{esc(src_feed)}">{esc(src_title)}</source>')
+        lines.append(f'    <source url="{esc(url_attr(src_feed))}">{esc(src_title)}</source>')
     if it.author:
         lines.append(f"    <dc:creator>{esc(it.author)}</dc:creator>")
         if "@" in it.author:
@@ -96,11 +111,13 @@ def _item_lines(
         if not img or img in seen_img:
             continue
         seen_img.add(img)
-        lines.append(f'    <media:content url="{esc(img)}" medium="image" type="{esc(_mime(img))}"/>')
+        lines.append(
+            f'    <media:content url="{esc(url_attr(img))}" medium="image" type="{esc(_mime(img))}"/>'
+        )
     primary = it.image_url or (images[0] if images else None)
     if primary:
         lines.append(
-            f'    <enclosure url="{esc(primary)}" type="{esc(_mime(primary))}" length="0"/>'
+            f'    <enclosure url="{esc(url_attr(primary))}" type="{esc(_mime(primary))}" length="0"/>'
         )
     lines.append("  </item>")
     return lines
@@ -109,12 +126,7 @@ def _item_lines(
 def render_rss(source: Source, items: List[Item], base_url: str) -> str:
     self_url = feed_url_for(base_url, source.id)
     now = utcnow()
-    newest = None
-    for it in items:
-        dt = it.published_at or it.first_seen
-        if dt and (newest is None or dt > newest):
-            newest = dt
-    build_date = rfc822(datetime.fromisoformat(newest) if newest else now)
+    build_date = rfc822(now)
     lines: List[str] = []
     lines.append('<?xml version="1.0" encoding="UTF-8"?>')
     lines.append(
@@ -125,12 +137,12 @@ def render_rss(source: Source, items: List[Item], base_url: str) -> str:
     )
     lines.append("<channel>")
     lines.append(f"  <title>{esc(source.title)}</title>")
-    lines.append(f"  <link>{esc(source.url)}</link>")
+    lines.append(f"  <link>{esc(url_attr(source.url))}</link>")
     lines.append(f"  <description>{esc(source.title)} – automatikusan generált RSS feed</description>")
     lines.append(f"  <language>{esc(source.language or 'hu')}</language>")
     lines.append(f"  <lastBuildDate>{esc(build_date)}</lastBuildDate>")
     lines.append("  <generator>rssgen 0.1</generator>")
-    lines.append(f'  <atom:link href="{esc(self_url)}" rel="self" type="application/rss+xml"/>')
+    lines.append(f'  <atom:link href="{esc(url_attr(self_url))}" rel="self" type="application/rss+xml"/>')
     for it in items:
         lines.extend(_item_lines(it, now))
     lines.append("</channel>")
@@ -159,7 +171,7 @@ def render_combined_rss(sources: List[Source], items: List[Item], base_url: str)
         dt = it.published_at or it.first_seen
         if dt and (newest is None or dt > newest):
             newest = dt
-    build_date = rfc822(datetime.fromisoformat(newest) if newest else now)
+    build_date = rfc822(now)
     lines: List[str] = []
     lines.append('<?xml version="1.0" encoding="UTF-8"?>')
     lines.append(
@@ -170,14 +182,14 @@ def render_combined_rss(sources: List[Source], items: List[Item], base_url: str)
     )
     lines.append("<channel>")
     lines.append(f"  <title>Összes feed – {len(sources)} forrás</title>")
-    lines.append(f"  <link>{esc(root)}</link>")
+    lines.append(f"  <link>{esc(url_attr(root))}</link>")
     lines.append(
         f"  <description>Összes magyar blog/híroldal egyetlen RSS feedben ({len(sources)} forrás)</description>"
     )
     lines.append("  <language>hu</language>")
     lines.append(f"  <lastBuildDate>{esc(build_date)}</lastBuildDate>")
     lines.append("  <generator>rssgen 0.1</generator>")
-    lines.append(f'  <atom:link href="{esc(self_url)}" rel="self" type="application/rss+xml"/>')
+    lines.append(f'  <atom:link href="{esc(url_attr(self_url))}" rel="self" type="application/rss+xml"/>')
     for it in uniq:
         src = by_id.get(it.source_id)
         info = (src.title, feed_url_for(base_url, src.id)) if src else None
@@ -188,14 +200,18 @@ def render_combined_rss(sources: List[Source], items: List[Item], base_url: str)
     return "\n".join(lines)
 
 
+def _opml_group(s: Source) -> str:
+    """Csoportnév: a forrás csoportja, vagy (ha nincs) a domain-márka."""
+    if s.group:
+        return s.group
+    host = urlsplit(s.url).netloc.lower().split(":")[0]
+    return domain_key(host) or host or "Egyéb"
+
+
 def render_opml(sources: List[Source], base_url: str) -> str:
     groups: Dict[str, List[Source]] = {}
-    ungrouped: List[Source] = []
     for s in sources:
-        if s.group:
-            groups.setdefault(s.group, []).append(s)
-        else:
-            ungrouped.append(s)
+        groups.setdefault(_opml_group(s), []).append(s)
     now = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -210,16 +226,35 @@ def render_opml(sources: List[Source], base_url: str) -> str:
     def outline(s: Source, indent: str) -> None:
         lines.append(
             f'{indent}<outline type="rss" text="{esc(s.title)}" title="{esc(s.title)}" '
-            f'xmlUrl="{esc(feed_url_for(base_url, s.id))}" htmlUrl="{esc(s.url)}"/>'
+            f'xmlUrl="{esc(url_attr(feed_url_for(base_url, s.id)))}" htmlUrl="{esc(url_attr(s.url))}"/>'
         )
 
     for group in sorted(groups, key=lambda g: g.casefold()):
         lines.append(f'    <outline text="{esc(group)}" title="{esc(group)}">')
-        for s in groups[group]:
+        for s in sorted(groups[group], key=lambda x: x.title.casefold()):
             outline(s, "      ")
         lines.append("    </outline>")
-    for s in sorted(ungrouped, key=lambda x: x.title.casefold()):
-        outline(s, "    ")
+    lines += ["  </body>", "</opml>", ""]
+    return "\n".join(lines)
+
+
+def render_opml_flat(sources: List[Source], base_url: str) -> str:
+    """Csoportok nélküli, lapos OPML (bizonyos olvasók/importálók ezt kedvelik)."""
+    now = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<opml version="2.0">',
+        "  <head>",
+        "    <title>RSS feedek (lapos)</title>",
+        f"    <dateCreated>{esc(now)}</dateCreated>",
+        "  </head>",
+        "  <body>",
+    ]
+    for s in sorted(sources, key=lambda x: x.title.casefold()):
+        lines.append(
+            f'    <outline type="rss" text="{esc(s.title)}" title="{esc(s.title)}" '
+            f'xmlUrl="{esc(url_attr(feed_url_for(base_url, s.id)))}" htmlUrl="{esc(url_attr(s.url))}"/>'
+        )
     lines += ["  </body>", "</opml>", ""]
     return "\n".join(lines)
 
@@ -310,9 +345,9 @@ code{{background:#eee;padding:.1rem .3rem;border-radius:.2rem}}
 def render_index_html(sources: List[Source], states: Dict[str, Dict[str, Any]], base_url: str) -> str:
     groups: Dict[str, List[Source]] = {}
     for s in sources:
-        groups.setdefault(s.group or "Egyéb / névtelen", []).append(s)
+        groups.setdefault(_opml_group(s), []).append(s)
     blocks = []
-    for group in sorted(groups, key=lambda g: (g.startswith("Egyéb"), g.casefold())):
+    for group in sorted(groups, key=lambda g: g.casefold()):
         items = []
         for s in sorted(groups[group], key=lambda x: x.title.casefold()):
             st = states.get(s.id) or {}
@@ -336,7 +371,7 @@ li{{margin:.15rem 0}} .meta{{color:#777;font-size:.78rem}}
 </style></head><body>
 <h1>RSS feedek</h1>
 <p><a href="telefon.html"><strong>📱 Telefonos beállítás – egy link beillesztése</strong></a></p>
-<p><a href="opml.xml">OPML – mind a {len(sources)} feed</a> · <a href="all.xml">Egyetlen összesítő feed</a> · <a href="status.html">Státusz</a> · <a href="status.json">status.json</a></p>
+<p><a href="rss-feedek.opml">OPML – mind a {len(sources)} feed</a> · <a href="rss-feedek-flat.opml">lapos OPML (csoportok nélkül)</a> · <a href="all.xml">Egyetlen összesítő feed</a> · <a href="status.html">Státusz</a> · <a href="status.json">status.json</a></p>
 {''.join(blocks)}
 </body></html>
 """
@@ -346,6 +381,9 @@ def render_phone_html(sources: List[Source], base_url: str) -> str:
     all_url = all_feed_url_for(base_url)
     opml_url = opml_url_for(base_url)
     root = public_root(base_url)
+    # a .opml kiterjesztésű fájlt text/x-opml típusként szolgálja ki a Pages,
+    # ami az OPML-t URL-ről importáló appoknak kedvez
+    opml_file_url = root + "/rss-feedek.opml"
     n = len(sources)
     return f"""<!doctype html>
 <html lang="hu"><head><meta charset="utf-8"><title>Telefonos beállítás – RSS</title>
@@ -366,28 +404,27 @@ ol{{line-height:1.5}} li{{margin:.25rem 0}} code{{background:#eee;padding:.05rem
 <p>Mind a <strong>{n}</strong> magyar blog / híroldal feedje elérhető innen. Válaszd az egyik módot:</p>
 
 <div class="card">
-<h2>1) Egyetlen link – ezt illeszd be az app „Feed hozzáadása / Add feed” mezőjébe</h2>
+<h2>1) Egyetlen link – ezt illeszd be az app „Feed hozzáadása / Add feed / Add URL” mezőjébe</h2>
 <p>Az összesítő feed az összes ({n}) forrás legfrissebb cikkeit tartalmazza egyetlen feedben, és magától frissül.</p>
 <div class="url"><input id="all" readonly value="{html.escape(all_url)}"><button onclick="copy('all',this)">Másolás</button></div>
 <p class="note">Ez a legegyszerűbb: bármelyik RSS-olvasó elfogadja sima feed URL-ként.</p>
 </div>
 
 <div class="card">
-<h2>2) Mind a {n} feed külön-külön (OPML) – ha az app csoportokban szereti</h2>
-<p>Ez a {n} külön feedet tartalmazó OPML fájl. Ha az app „Import OPML from URL” opciót kínál, illeszd be ezt a linket. Ha csak fájlt kér, nyisd meg a linket és mentsd le.</p>
-<div class="url"><input id="opml" readonly value="{html.escape(opml_url)}"><button onclick="copy('opml',this)">Másolás</button></div>
-<p class="note"><a href="{html.escape(opml_url)}">opml.xml megnyitása</a> · <a href="rss-feedek.opml" download="rss-feedek.opml"><strong>⬇ OPML fájl letöltése</strong></a> (ha az app csak fájlt fogad) · az app ezután {n} külön feedet mutat, mindegyik a saját URL-jéről frissül.</p>
+<h2>2) Mind a {n} feed külön-külön (OPML) – csak OPML-importnál használd</h2>
+<p><strong>Fontos:</strong> az OPML nem RSS feed, hanem {n} feed listája. Ha az „Add feed” mezőbe illeszted, az app egy <em>üres</em> feedet fog mutatni. Az app „Import OPML / OPML importálása” funkciójába kell tenni – vagy fájlként letölteni és megnyitni.</p>
+<div class="url"><input id="opml" readonly value="{html.escape(opml_file_url)}"><button onclick="copy('opml',this)">Másolás</button></div>
+<p class="note"><a href="{html.escape(opml_file_url)}" download="rss-feedek.opml"><strong>⬇ OPML fájl letöltése</strong></a> · <a href="{html.escape(root)}/rss-feedek-flat.opml">lapos OPML (csoportok nélkül)</a> · <a href="{html.escape(opml_url)}">opml.xml megnyitása</a> · ha az app „Import OPML from URL” opciót kínál, ott add meg a fenti linket. Az app ezután {n} külön feedet mutat, mindegyik a saját URL-jéről frissül.</p>
 </div>
 
 <h2>Beállítás lépésekben</h2>
 <ol>
-<li>Nyisd meg a telefonon az RSS-olvasó appot.</li>
-<li>Válaszd a <strong>Feed hozzáadása / Add feed / Új feed</strong> pontot (vagy OPML-importnál az <strong>Import OPML</strong>-t).</li>
-<li>Illeszd be a fenti linket (Másolás gomb), és mentsd el.</li>
+<li><strong>Egy feed:</strong> app → <strong>Feed hozzáadása / Add feed / +</strong> → illeszd be az 1) pont linkjét (<code>all.xml</code>) → mentés.</li>
+<li><strong>{n} külön feed:</strong> app → <strong>Beállítások → Import OPML</strong> (vagy fájl megnyitása / megosztás az appnak) → válaszd a letöltött <code>rss-feedek.opml</code> fájlt. Ha az app kifejezetten „Import OPML from URL”-t kér, ott az OPML linket használd.</li>
 <li>Kész – az app a saját ütemében frissíti a feedeket.</li>
 </ol>
-<p class="note">A feedek akkor tudnak frissülni, ha ez a gép be van kapcsolva és fut rajta a generáló + kiszolgáló. Nyilvános oldal: <a href="{html.escape(root)}/index.html">{html.escape(root)}</a></p>
-<p class="note">Ha bármikor újraindul az alagút és változik a cím, ezt az oldalt nyisd meg újra a friss linkért.</p>
+<p class="note">Ha az „Add feed” után egy <em>üres</em> feedet látsz, valószínűleg az OPML linket illesztetted be feedként: töröld, és helyette az 1) pont <code>all.xml</code> linkjét használd.</p>
+<p class="note">A feedeket a GitHub Actions frissíti 15 percenként (a források 30 percenként), így nem kell a gépnek bekapcsolva lennie. Áttekintő oldal: <a href="{html.escape(root)}/index.html">{html.escape(root)}</a></p>
 <script>
 function copy(id, btn) {{
   const el = document.getElementById(id);

@@ -21,6 +21,9 @@ class Source:
     max_new_items: int = 12
     render: bool = False
     list_selector: Optional[str] = None
+    # JSON lista végpont (pl. WordPress REST API): ha meg van adva, a lista mód
+    # ebből szerzi a cikk-jelölteket a HTML listaoldal helyett
+    list_api_url: Optional[str] = None
     article_selector: Optional[str] = None
     date_selector: Optional[str] = None
     author_selector: Optional[str] = None

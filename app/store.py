@@ -232,6 +232,22 @@ class Store:
         ).fetchall()
         return [self._row_to_item(r) for r in rows]
 
+    def get_all_items(self, source_id: Optional[str] = None) -> List[Item]:
+        if source_id:
+            rows = self.conn.execute(
+                "SELECT * FROM items WHERE source_id = ? ORDER BY rowid", (source_id,)
+            ).fetchall()
+        else:
+            rows = self.conn.execute("SELECT * FROM items ORDER BY source_id, rowid").fetchall()
+        return [self._row_to_item(r) for r in rows]
+
+    def delete_item(self, source_id: str, guid: str) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM items WHERE source_id = ? AND guid = ?", (source_id, guid)
+        )
+        self.conn.commit()
+        return bool(cur.rowcount)
+
     def count_items(self, source_id: str) -> int:
         row = self.conn.execute("SELECT COUNT(*) AS c FROM items WHERE source_id = ?", (source_id,)).fetchone()
         return int(row["c"]) if row else 0

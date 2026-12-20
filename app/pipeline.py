@@ -16,12 +16,18 @@ from . import __version__
 from .extract import (
     ArticleData,
     FeedItem,
+    NON_ARTICLE_SEGMENTS,
+    _link_ok,
+    _has_junk_markers,
     article_matches_source,
     extract_article,
     extract_list_candidates,
     html_to_text,
+    is_article_page,
+    is_junk_image_url,
     looks_like_feed,
     parse_feed,
+    parse_list_api,
 )
 from .fetch import FetchError, Fetcher, Page, RobotsDisallowed
 from .models import Source
@@ -31,6 +37,7 @@ from .render import (
     render_combined_rss,
     render_index_html,
     render_opml,
+    render_opml_flat,
     render_phone_html,
     render_rss,
     render_status_html,
@@ -356,7 +363,7 @@ class Pipeline:
         for u in ([fi.image_url] if fi.image_url else []) + list(fi.images) + (
             ([article.image_url] if article and article.image_url else []) + list(article.images) if article else []
         ):
-            if u and u not in images:
+            if u and not is_junk_image_url(u) and u not in images:
                 images.append(u)
         published = fi.published_at or (article.published_at if article else None) or now
         updated = (article.updated_at if article else None) or fi.updated_at
@@ -411,27 +418,49 @@ class Pipeline:
         max_new: int,
     ) -> RunResult:
         result.strategy = "list"
-        page = await fetcher.get(
-            source.url, etag=state.get("etag"), last_modified=state.get("last_modified")
-        )
-        if page.not_modified:
-            self._finish_ok(source, state, new_items=0, strategy="list", keep_etag=True)
-            result.notes.append("304 Not Modified")
-            return result
-        if not page.ok:
-            raise FetchError(f"HTTP {page.status}: {source.url}")
-        candidates = extract_list_candidates(page.text, page.url, source)
-        # más források saját URL-jei (kategória/rovat oldalak) ne kerüljenek cikként a feedbe
+        if source.list_api_url:
+            # JSON/sitemap lista végpont (pl. WordPress REST API vagy sitemap): a HTML listaoldal
+            # JS-ből tölti a cikkeket, ezért itt közvetlenül a végpontot kérdezzük le. Több URL is
+            # megadható szóközzel elválasztva (pl. page-sitemap.xml page-sitemap2.xml).
+            candidates = []
+            seen_cand: set = set()
+            for api_url in source.list_api_url.split():
+                api_page = await fetcher.get(api_url)
+                if not api_page.ok:
+                    raise FetchError(f"HTTP {api_page.status}: {api_url}")
+                for c in parse_list_api(api_page.text, source.url):
+                    if c.url.casefold() not in seen_cand:
+                        seen_cand.add(c.url.casefold())
+                        candidates.append(c)
+            list_etag = None
+            list_last_modified = None
+        else:
+            page = await fetcher.get(
+                source.url, etag=state.get("etag"), last_modified=state.get("last_modified")
+            )
+            if page.not_modified:
+                self._finish_ok(source, state, new_items=0, strategy="list", keep_etag=True)
+                result.notes.append("304 Not Modified")
+                return result
+            if not page.ok:
+                raise FetchError(f"HTTP {page.status}: {source.url}")
+            candidates = extract_list_candidates(page.text, page.url, source)
+            list_etag = page.headers.get("etag")
+            list_last_modified = page.headers.get("last-modified")
+        # más források saját URL-jei (kategória/rovat oldalak) és nem cikk jellegű linkek kiszűrése
         other_sources = self._source_url_map()
         candidates = [
             c for c in candidates
             if other_sources.get(c.url.casefold(), source.id) == source.id
+            and _link_ok(c.url, source.url)
         ]
         if not candidates:
             raise FetchError(
-                "nem találtam cikk-linket a listaoldalon (állíts be list_selector-t a source YAML-ban)"
+                "nem találtam cikk-linket a listaoldalon (állíts be list_selector-t vagy list_api_url-t a source YAML-ban)"
             )
         known = self.store.known_keys(source.id)
+        # a korábban elutasított (nem cikkoldal / rossz kategória) linkeket ne próbáljuk újra
+        known |= {("link", k) for k in self.store.skipped_links(source.id)}
         had_items_before = self.store.count_items(source.id) > 0
         # kategória-hozzátartozás ellenőrzése: csak nem gyökér URL-nél, lista módban
         check_membership = (
@@ -439,8 +468,6 @@ class Pipeline:
             and _has_specific_section(source.url)
             and not bool(state.get("membership_disabled"))
         )
-        if check_membership:
-            known |= {("link", k) for k in self.store.skipped_links(source.id)}
         fresh = [c for c in candidates if ("link", c.url.casefold()) not in known]
         now = utcnow()
         membership_rejected = 0
@@ -464,12 +491,20 @@ class Pipeline:
             # átirányítás más domainre (pl. hirdetés/partner): nem a forrás cikke
             if article.url and domain_key(urlsplit(article.url).netloc) != domain_key(urlsplit(source.url).netloc):
                 result.rejected += 1
+                self.store.add_skipped_link(source.id, cand.url, "más domainre mutató link")
                 result.notes.append(f"más domainre mutató link, kihagyva: {cand.url}")
                 continue
             text_len = len(html_to_text(article.content_html))
             if not article.title or text_len < 80:
                 result.rejected += 1
+                self.store.add_skipped_link(source.id, cand.url, "gyanúsan rövid cikk")
                 result.notes.append(f"gyanúsan rövid cikk, kihagyva: {cand.url}")
+                continue
+            if not is_article_page(article):
+                # statikus oldal (tanácsadó központ, GYIK, impresszum, kategórialista stb.)
+                result.rejected += 1
+                self.store.add_skipped_link(source.id, cand.url, "nem cikkoldal")
+                result.notes.append(f"nem cikkoldal, kihagyva: {cand.url}")
                 continue
             if check_membership and not article_matches_source(article.raw_html, article.url or cand.url, article, source.url):
                 membership_rejected += 1
@@ -507,7 +542,7 @@ class Pipeline:
             self.store.prune_skipped_links()
         self._finish_ok(
             source, state, new_items=result.new_items, strategy="list",
-            etag=page.headers.get("etag"), last_modified=page.headers.get("last-modified"),
+            etag=list_etag, last_modified=list_last_modified,
         )
         return result
 
@@ -528,6 +563,10 @@ class Pipeline:
         write_if_changed(self.public_dir / "opml.xml", opml_xml)
         # .opml kiterjesztésű másolat: mobilon sok olvasó ezt letöltésként kezeli
         write_if_changed(self.public_dir / "rss-feedek.opml", opml_xml)
+        write_if_changed(
+            self.public_dir / "rss-feedek-flat.opml",
+            render_opml_flat(sources, self.base_url),
+        )
         write_if_changed(self.public_dir / "status.json", render_status_json(sources, states, self.base_url))
         write_if_changed(self.public_dir / "status.html", render_status_html(sources, states, self.base_url))
         write_if_changed(self.public_dir / "index.html", render_index_html(sources, states, self.base_url))
@@ -576,6 +615,153 @@ class Pipeline:
                 changed += 1
         self.render_global(sources)
         return changed
+
+    # ------------------------------------------------------------------
+    # meglévő itemek újrakinyerése (tartalmi javítás után)
+    # ------------------------------------------------------------------
+
+    async def _reextract_item(
+        self, fetcher: Fetcher, source: Source, item: Item
+    ) -> Tuple[str, str, Optional[Item]]:
+        """Egy tárolt item újraletöltése és újrakinyerése.
+
+        Visszaad: (státusz, részlet, új item). Státusz: "upsert" | "deleted" | "kept".
+        """
+        is_list = source.effective_mode == "list"
+        segs = [s.lower() for s in urlsplit(item.link).path.split("/") if s]
+        non_article_link = any(s in NON_ARTICLE_SEGMENTS for s in segs)
+        if is_list and non_article_link:
+            return "deleted", "nem cikk link", None
+        try:
+            page = await fetcher.get(item.link)
+        except (FetchError, RobotsDisallowed) as exc:
+            return "kept", f"letöltés hiba: {str(exc)[:100]}", None
+        if not page.ok:
+            return "kept", f"HTTP {page.status}", None
+        if page.content_type and "html" not in page.content_type and "xml" not in page.content_type:
+            return "kept", f"nem HTML ({page.content_type})", None
+        self._archive_raw(source.id, page.url, page.text)
+        art = extract_article(page.text, page.url, source)
+        text = html_to_text(art.content_html)
+        existing_text = html_to_text(item.content_html)
+        now = utcnow()
+
+        if is_list:
+            if not art.title or len(text) < 80:
+                return "kept", "rövid kinyerés", None
+            if not is_article_page(art):
+                return "deleted", "nem cikkoldal", None
+            published = art.published_at or (
+                from_iso(item.published_at) if item.published_at else None
+            ) or now
+            if published > now:
+                published = now
+            new_item = Item(
+                source_id=source.id,
+                guid=item.guid,
+                link=item.link,
+                title=art.title[:300],
+                author=art.author,
+                published_at=iso(published),
+                updated_at=iso(art.updated_at) if art.updated_at else item.updated_at,
+                summary=(art.summary or "")[:500],
+                content_html=art.content_html,
+                image_url=art.image_url,
+                images=art.images[:20],
+                categories=art.categories[:8],
+                first_seen=item.first_seen or iso(now),
+            )
+            return "upsert", "", new_item
+
+        # natív feed: csak akkor írjuk felül a feed tartalmát, ha az oldal kinyerése
+        # érdemi, cikkoldal, és nem rövidebb a feedben lévőnél
+        if not art.title or len(text) < 80 or not is_article_page(art):
+            return "kept", "nincs jobb kinyerés", None
+        if len(text) < 0.5 * len(existing_text) and not _has_junk_markers(existing_text):
+            return "kept", "rövidebb, mint a feed tartalma", None
+        published = from_iso(item.published_at) if item.published_at else None
+        if published is None:
+            published = art.published_at
+        if published and published > now:
+            published = now
+        new_item = Item(
+            source_id=source.id,
+            guid=item.guid,
+            link=item.link,
+            title=(art.title or item.title)[:300],
+            author=art.author or item.author,
+            published_at=iso(published) if published else item.published_at,
+            updated_at=iso(art.updated_at) if art.updated_at else item.updated_at,
+            summary=(art.summary or item.summary or "")[:500],
+            content_html=art.content_html,
+            image_url=art.image_url or item.image_url,
+            images=art.images[:20] or list(item.images or []),
+            categories=art.categories[:8] or list(item.categories or []),
+            first_seen=item.first_seen or iso(now),
+        )
+        return "upsert", "", new_item
+
+    async def reextract_all_async(
+        self,
+        *,
+        only: Optional[Iterable[str]] = None,
+        progress: Optional[Callable[[str], None]] = None,
+    ) -> Dict[str, int]:
+        sources = self._select_sources(only)
+        stats = {"items": 0, "updated": 0, "same": 0, "deleted": 0, "kept": 0, "errors": 0}
+        jobs: List[Tuple[Source, Item]] = []
+        for src in sources:
+            for item in self.store.get_all_items(src.id):
+                jobs.append((src, item))
+        async with Fetcher(
+            concurrency=self.concurrency,
+            per_host_interval=self.per_host_interval,
+            respect_robots=self.respect_robots,
+        ) as fetcher:
+            sem = asyncio.Semaphore(max(1, self.concurrency * 2))
+
+            async def worker(src: Source, item: Item) -> Tuple[Source, Item, Tuple[str, str, Optional[Item]]]:
+                async with sem:
+                    return src, item, await self._reextract_item(fetcher, src, item)
+
+            tasks = [asyncio.ensure_future(worker(s, it)) for s, it in jobs]
+            for fut in asyncio.as_completed(tasks):
+                try:
+                    src, item, (status, detail, new_item) = await fut
+                except Exception as exc:  # noqa: BLE001
+                    stats["errors"] += 1
+                    if progress:
+                        progress(f"[hiba] {type(exc).__name__}: {exc}")
+                    continue
+                stats["items"] += 1
+                if status == "deleted":
+                    self.store.delete_item(src.id, item.guid)
+                    self.store.add_skipped_link(src.id, item.link, detail or "nem cikkoldal")
+                    stats["deleted"] += 1
+                    if progress:
+                        progress(f"[törölve] {src.id}: {item.title[:60]} ({detail})")
+                elif status == "upsert" and new_item is not None:
+                    outcome = self.store.upsert_item(new_item)
+                    if outcome == "updated":
+                        stats["updated"] += 1
+                    elif outcome == "same":
+                        stats["same"] += 1
+                    else:
+                        stats["updated"] += 1
+                    if progress and outcome == "updated":
+                        progress(f"[frissítve] {src.id}: {new_item.title[:60]}")
+                else:
+                    stats["kept"] += 1
+                    if progress and detail:
+                        progress(f"[megtartva] {src.id}: {item.title[:50]} ({detail})")
+        for src in sources:
+            self.store.save_state(src.id, total_items=self.store.count_items(src.id))
+            self.render_source(src)
+        self.render_global(load_sources(self.sources_dir))
+        return stats
+
+    def reextract_all(self, **kwargs: Any) -> Dict[str, int]:
+        return asyncio.run(self.reextract_all_async(**kwargs))
 
     # ------------------------------------------------------------------
     # kötegelt futtatás

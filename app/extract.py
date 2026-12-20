@@ -49,6 +49,14 @@ NON_ARTICLE_SEGMENTS = {
     "aszf", "adatvedelem", "adatkezeles", "impresszum", "mediaajanlat", "elofizetes",
     "newsletter", "feliratkozas", "kapcsolat", "rolunk", "gyik", "sutik",
     "ad", "ads", "adv", "hirdetes", "banner", "tamogatas",
+    # statikus oldalak / navigációs gyűjtőoldalak, amelyek nem cikkek
+    "tanacsadokozpont", "szechenyi", "szechenyi-2020", "altalanos-szerzodesi-feltetelek",
+    "adatkezelesi-tajekoztato", "boraszatkereso", "termeszetes-edes-borok",
+    "szolofajtak-es-borstilusok", "a-magyar-bor-tortenete", "a-borfogyasztas-kulturaja",
+    "balaton-borregio", "duna-borregio", "felso-magyarorszagi-borregio",
+    "felso-pannon-borregio", "pannon-borregio", "tokaji-borregio",
+    "reszveteli-felhivasok", "belfoldi-kampanyok", "kulfoldi-kampanyok",
+    "munkatarsak", "partnereink", "tamogatoink", "dijaink", "mediaajanlat",
 }
 
 META_PUBLISHED = (
@@ -90,6 +98,46 @@ BOILERPLATE_RE = re.compile(
 _CLEAN_SELECTOR = (
     "script, style, noscript, form, nav, aside, footer, svg, canvas, button, "
     "select, textarea, input, dialog, template"
+)
+
+# Egész blokkok (támogatói sáv, kapcsolódó cikkek, megosztás, hírlevél stb.) eltávolítása
+# class/id alapján, még a tartalomkinyerés előtt.
+_JUNK_BLOCK_RE = re.compile(
+    r"(^|[\s_-])(share|sharing|social|social-share|related|related-posts|related-articles|"
+    r"relate|support|tamogat|támogat|donat|donation|newsletter|hirlevel|hírlevél|subscribe|"
+    r"promo|promotion|cta|cookie|cookies|consent|gdpr|advert|advertisement|ads|banner|"
+    r"sponsored|breadcrumb|breadcrumbs|sidebar|widget|comment|comments|author-box|author-card|authorbio|"
+    r"author-bio|tag-list|tags-list|contact|trevda|inart|inarticle[a-z-]*|appointment|"
+    r"recommended[a-z]*|articleslistbox)([\s_-]|$)",
+    re.I,
+)
+
+# Szöveges jelölők: ha egy blokk így kezdődik, nagy valószínűséggel nem a cikk része.
+_JUNK_TEXT_START_RE = re.compile(
+    r"^\s*(keresünk\s+1[.\s]?000|támogatlak\s+titeket|támogasd|támogatás|"
+    r"kapcsolódó(\s+cikkek?)?\b|még\s+több\s+cikk|további\s+cikkek|ajánlott(\s+cikkek)?\b|"
+    r"neked\s+ajánljuk|olvass\s+tovább|olvasd\s+el\s+aktuális\s+cikkeinket|oszd\s+meg|megosztás|iratkozz(\s+fel)?|"
+    r"feliratkozás|hírlevél|kövesd\s+a|impresszum|adatkezelési|itt\s+megoszthatod)",
+    re.I,
+)
+
+_JUNK_SCAN_RE = re.compile(
+    r"(még több cikk|kapcsolódó cikkek|kapcsolódó tartalom|keresünk 1[.\s]?000|"
+    r"támogatlak titeket|iratkozz fel|hírlevél|oszd meg|megosztás|további cikkek|"
+    r"ajánlott cikkek|neked ajánljuk|olvasd el aktuális cikkeinket)",
+    re.I,
+)
+
+# Hirdetés/követő pixel, logó, avatar jellegű képek kiszűrése.
+_TRACKING_IMG_RE = re.compile(
+    r"(gemius|doubleclick|googlesyndication|google-analytics|googletagmanager|"
+    r"facebook\.com/tr|gravatar\.com/avatar|redot\.gif|feedburner|counter\.|szechenyi|"
+    r"(^|[/_.-])(pixel|spacer|blank|logo|logos|favicon|sprite|banner)([/_.-]|$))",
+    re.I,
+)
+_IMG_JUNK_IDENT_RE = re.compile(
+    r"(^|[\s_-])(logo|avatar|icon|sprite|emoji|badge|banner|advert|ad|ads|tracking|pixel)([\s_-]|$)",
+    re.I,
 )
 
 
@@ -266,6 +314,105 @@ def html_to_text(html: str) -> str:
     return collapse_ws(node.text(separator=" "))
 
 
+def is_junk_image_url(url: str) -> bool:
+    """Logó, banner, követő pixel, avatar, ikon jellegű kép URL-je."""
+    if not url:
+        return True
+    low = url.lower()
+    if low.split("?")[0].endswith(".svg"):
+        return True
+    return bool(_TRACKING_IMG_RE.search(url))
+
+
+def _image_is_junk(node: Any, url: str) -> bool:
+    if is_junk_image_url(url):
+        return True
+    a = node.attrs
+    ident = " ".join(filter(None, [a.get("class"), a.get("id")]))
+    if ident and _IMG_JUNK_IDENT_RE.search(ident):
+        return True
+
+    def _dim(value: Any) -> Optional[int]:
+        m = re.match(r"\s*(\d+)", str(value or ""))
+        return int(m.group(1)) if m else None
+
+    w, h = _dim(a.get("width")), _dim(a.get("height"))
+    if w is not None and h is not None and w <= 2 and h <= 2:
+        return True
+    if w is not None and h is not None and w < 60 and h < 60:
+        return True
+    return False
+
+
+def _contains_content_root(node: Any) -> bool:
+    # egy junk classú wrapper védelme, ha a fő cikktörzset (érdemi szövegű article/main)
+    # tartalmazza; a kicsi ajánlott/kapcsolódó kártyák (<article> típusúak is) nem védettek
+    try:
+        if node.tag in ("article", "main"):
+            return False
+        for child in node.css("article, main, [itemprop='articleBody']"):
+            if child is node:
+                continue
+            if len(collapse_ws(child.text() or "")) >= 600:
+                return True
+        return False
+    except Exception:
+        return True
+
+
+def _preclean_html(html: str) -> str:
+    """Trafilatura elé: menü, lábléc, oldalsáv és promóciós/kapcsolódó blokkok kivétele."""
+    tree = LexborHTMLParser(html or "")
+    if tree.body is None:
+        return html or ""
+
+    def inside_content(node: Any) -> bool:
+        p = node.parent
+        depth = 0
+        while p is not None and p.tag != "#document" and depth < 12:
+            if p.tag in ("article", "main"):
+                return True
+            try:
+                if p.attrs.get("itemprop") == "articleBody":
+                    return True
+            except Exception:
+                pass
+            p = p.parent
+            depth += 1
+        return False
+
+    for node in list(tree.css("script, style, noscript, nav, footer, aside, form, svg, canvas, dialog, template")):
+        try:
+            node.decompose()
+        except Exception:
+            pass
+    for node in list(tree.css("header")):
+        try:
+            if not inside_content(node):
+                node.decompose()
+        except Exception:
+            pass
+    for node in list(tree.css("[class], [id]")):
+        try:
+            if node.tag in ("body", "html", "main", "article"):
+                continue
+            ident = " ".join(filter(None, [node.attrs.get("class"), node.attrs.get("id")]))
+            if not ident or not _JUNK_BLOCK_RE.search(ident):
+                continue
+            if _contains_content_root(node):
+                continue
+            if len(node.text() or "") > 20000:
+                continue
+            node.decompose()
+        except Exception:
+            continue
+    return tree.html or (tree.body.inner_html if tree.body is not None else "")
+
+
+def _has_junk_markers(text: str) -> bool:
+    return bool(text and _JUNK_SCAN_RE.search(text))
+
+
 def clean_content_html(html: str, base_url: str) -> Tuple[str, List[str]]:
     """Tartalom-HTML: URL-ek abszolúttá, lazy képek elővétele, boilerplate levágás.
 
@@ -280,24 +427,25 @@ def clean_content_html(html: str, base_url: str) -> Tuple[str, List[str]]:
     if root is None:
         return "", []
     for node in list(root.css(_CLEAN_SELECTOR)):
-        node.decompose()
+        try:
+            node.decompose()
+        except Exception:
+            pass
     for node in list(root.css("[class], [id]")):
         try:
             ident = " ".join(filter(None, [node.attrs.get("class"), node.attrs.get("id")]))
+            if not ident:
+                continue
+            if _JUNK_BLOCK_RE.search(ident) or BOILERPLATE_RE.search(ident):
+                if _contains_content_root(node):
+                    continue
+                if len(node.text() or "") < 4000:
+                    node.decompose()
         except Exception:
             continue
-        if ident and BOILERPLATE_RE.search(ident):
-            txt = node.text() or ""
-            if len(txt) < 500:
-                node.decompose()
-
-    images: List[str] = []
 
     def remember(url: str) -> str:
-        u = normalize_url(url, base_url)
-        if u and u not in images:
-            images.append(u)
-        return u
+        return normalize_url(url, base_url) or ""
 
     for node in list(root.css("img")):
         a = node.attrs
@@ -314,13 +462,18 @@ def clean_content_html(html: str, base_url: str) -> Tuple[str, List[str]]:
         if not src and srcset:
             src = srcset.split(",")[0].strip().split(" ")[0]
         u = remember(src) if src else ""
+        if u and _image_is_junk(node, u):
+            u = ""
         if u:
             a["src"] = u
             a["alt"] = a.get("alt") or ""
             if srcset:
                 a["srcset"] = srcset
         else:
-            node.decompose()
+            try:
+                node.decompose()
+            except Exception:
+                pass
             continue
         w = (a.get("width") or "").strip().lower()
         h = (a.get("height") or "").strip().lower()
@@ -361,6 +514,37 @@ def clean_content_html(html: str, base_url: str) -> Tuple[str, List[str]]:
                     fixed = normalize_url(raw, base_url)
                 if fixed:
                     node.attrs[at] = fixed
+
+    # Nem a cikkhez tartozó blokkok: pl. "Keresünk 1.000 támogatót", "Kapcsolódó cikkek",
+    # "Még több cikk", megosztó/hírlevél sávok – akkor is, ha class/id nem árulkodik róluk.
+    for node in list(root.css("div, section, aside, ul, ol, p, h2, h3, h4, nav, figure")):
+        try:
+            txt = collapse_ws(node.text() or "")
+            if not txt or len(txt) > 2500:
+                continue
+            if _JUNK_TEXT_START_RE.search(txt):
+                if _contains_content_root(node):
+                    continue
+                node.decompose()
+        except Exception:
+            continue
+
+    # üres bekezdések és záró elválasztók eltávolítása (tisztább tagolás az olvasóban)
+    for node in list(root.css("p")):
+        try:
+            if not collapse_ws(node.text() or "") and node.css_first("img, iframe, video, audio") is None:
+                node.decompose()
+        except Exception:
+            continue
+
+    images: List[str] = []
+    for node in root.css("img[src]"):
+        try:
+            src = html_lib.unescape(node.attrs.get("src") or "")
+        except Exception:
+            continue
+        if src and src not in images:
+            images.append(src)
 
     out = root.inner_html or ""
     return out.strip(), images
@@ -413,8 +597,12 @@ def _valid_date(dt: Optional[datetime]) -> Optional[datetime]:
     if dt is None:
         return None
     now = utcnow()
-    if dt.year < 1995 or dt > now + timedelta(days=2):
+    if dt.year < 1995:
         return None
+    if dt > now:
+        # jövőbeli (előre ütemezett vagy hibás) dátum: most-ra vágjuk, hogy a feedekben
+        # ne jelenjen meg holnapi cikk és ne legyen jövőbeli lastBuildDate
+        return now
     return dt
 
 
@@ -498,7 +686,7 @@ def _date_candidates(
         if dt:
             return dt
     if is_published:
-        dt = _hungarian_date_from_text(tree)
+        dt = _valid_date(_hungarian_date_from_text(tree))
         if dt:
             return dt
     return None
@@ -527,7 +715,7 @@ def _hungarian_date_from_text(tree: LexborHTMLParser) -> Optional[datetime]:
             return datetime(int(m.group(1)), HU_MONTHS[m.group(2).lower()], int(m.group(3)), tzinfo=timezone.utc)
         except (ValueError, KeyError):
             pass
-    m = re.search(r"(20\d{2})\.\s*(\d{1,2})\.\s*(\d{1,2})\.", head)
+    m = re.search(r"(20\d{2})\.\s*(\d{1,2})\.\s*(\d{1,2})(?:\.|\b)", head)
     if m:
         try:
             return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=timezone.utc)
@@ -580,7 +768,7 @@ def _extract_image_url(meta: Dict[str, str], ld: Dict[str, Any], tree: LexborHTM
     for cand in candidates:
         if cand:
             u = normalize_url(cand, base_url)
-            if u:
+            if u and not is_junk_image_url(u):
                 return u
     return None
 
@@ -688,6 +876,48 @@ def _pick_main_heading(tree: LexborHTMLParser) -> str:
     return ""
 
 
+def _content_has_image(content: str, image_url: str) -> bool:
+    if not content or not image_url:
+        return False
+    if image_url in content:
+        return True
+    try:
+        target = urlsplit(image_url)
+    except ValueError:
+        return False
+    for m in re.finditer(r'<img[^>]+src="([^"]+)"', content, re.I):
+        try:
+            u = urlsplit(html_lib.unescape(m.group(1)))
+        except ValueError:
+            continue
+        if u.netloc.lower() == target.netloc.lower() and u.path == target.path:
+            return True
+    return False
+
+
+def is_article_page(article: ArticleData) -> bool:
+    """Igazi cikkoldal-e (nem statikus oldal, kategórialista, kereső, GYIK stb.)."""
+    raw = article.raw_html or ""
+    tree = LexborHTMLParser(raw)
+    if find_article_ld(iter_ld_objects(tree)) is not None:
+        return True
+    meta = _meta_map(tree)
+    og_type = (meta.get("og:type") or "").strip().lower()
+    if og_type in ARTICLE_TYPES or og_type in ("article", "news"):
+        return True
+    if any(k in meta for k in ("article:published_time", "article:modified_time")):
+        return True
+    h1 = _pick_main_heading(tree)
+    if og_type in ("website", "profile", "business.business", "organization", "product"):
+        # a statikus oldalak (tanácsadó központ, GYIK, impresszum) tipikusan website típusúak és
+        # nincs publikálási dátumuk; a valódi cikkeknél (pl. jelenkor.net) lehet website az og:type,
+        # de van dátum és érdemi szöveg
+        return bool(article.published_at and len(html_to_text(article.content_html)) >= 300)
+    if article.published_at and (h1 or article.title):
+        return True
+    return bool(h1 and len(html_to_text(article.content_html)) >= 300)
+
+
 def extract_article(html: str, url: str, source: Optional[Source] = None) -> ArticleData:
     tree = LexborHTMLParser(html or "")
     objs = iter_ld_objects(tree)
@@ -732,7 +962,8 @@ def extract_article(html: str, url: str, source: Optional[Source] = None) -> Art
     image_url = _extract_image_url(meta, ld, tree, url)
 
     # --- tartalom ---
-    traf = _trafilatura_html(html, url)
+    pre = _preclean_html(html)
+    traf = _trafilatura_html(pre, url)
     traf_clean, traf_imgs = clean_content_html(traf, url)
     container, forced = _pick_container(tree, source.article_selector if source else None)
     raw_clean, raw_imgs = ("", [])
@@ -740,10 +971,25 @@ def extract_article(html: str, url: str, source: Optional[Source] = None) -> Art
         raw_clean, raw_imgs = clean_content_html(container.inner_html or "", url)
     tlen = len(html_to_text(traf_clean))
     rlen = len(html_to_text(raw_clean))
+    raw_junk = _has_junk_markers(html_to_text(raw_clean))
+    traf_has_img = "<img" in traf_clean.lower()
+    raw_has_img = "<img" in raw_clean.lower()
+    # a trafilatura nem talált képet, a (megtisztított) konténer viszont igen,
+    # és a hossza is összemérhető -> a konténer tartalma marad
+    prefer_raw_for_img = (not traf_has_img) and raw_has_img and rlen <= 2.5 * max(tlen, 1)
+
     if forced and rlen > 0:
         content, content_imgs = raw_clean, raw_imgs
-    elif tlen >= 200 and (rlen == 0 or tlen >= 0.6 * rlen):
-        content, content_imgs = traf_clean, traf_imgs
+    elif tlen >= 200:
+        if raw_junk:
+            content, content_imgs = traf_clean, traf_imgs
+        elif rlen == 0 or tlen >= 0.6 * rlen:
+            if prefer_raw_for_img:
+                content, content_imgs = raw_clean, raw_imgs
+            else:
+                content, content_imgs = traf_clean, traf_imgs
+        else:
+            content, content_imgs = raw_clean, raw_imgs
     elif rlen >= 150:
         content, content_imgs = raw_clean, raw_imgs
     elif tlen >= 60:
@@ -760,8 +1006,17 @@ def extract_article(html: str, url: str, source: Optional[Source] = None) -> Art
             content = "".join(f"<p>{xml_escape(p)}</p>" for p in re.split(r"(?<=[.!?])\s+", text) if p)
             content_imgs = []
 
+    # főkép a tartalom elejére, ha a cikk szövegében még nincs benne
+    # (a NetNewsWire csak a content:encoded-et jeleníti meg, a media:content-et nem)
+    if image_url and not _content_has_image(content, image_url):
+        content = (
+            f'<figure><img src="{xml_escape(image_url)}" alt="{xml_escape(title or "")}"></figure>\n'
+            + content
+        )
+        content_imgs = [image_url] + [u for u in content_imgs if u != image_url]
+
     images: List[str] = []
-    for u in ([image_url] if image_url else []) + content_imgs + traf_imgs + raw_imgs:
+    for u in ([image_url] if image_url else []) + list(content_imgs):
         if u and u not in images:
             images.append(u)
 
@@ -950,6 +1205,22 @@ def _heuristic_candidates(tree: LexborHTMLParser, source_url: str) -> List[Candi
         if u not in cluster or (not cluster[u] and hint):
             cluster[u] = _clean_hint(hint)
 
+    def _section_hint() -> Optional[str]:
+        segs = [x.lower() for x in urlsplit(source_url).path.split("/") if x]
+        if not segs:
+            return None
+        last = segs[-1]
+        if last.endswith((".html", ".htm", ".php")) or len(last) < 3:
+            return None
+        return last
+
+    hint = _section_hint()
+
+    def matches_section(key: str) -> bool:
+        if not hint:
+            return False
+        return any(hint == seg.lower() for seg in key.split("?")[0].split("/") if seg)
+
     def rank(item):
         key, urls = item
         has_query = 1 if "?" in key else 0
@@ -966,6 +1237,11 @@ def _heuristic_candidates(tree: LexborHTMLParser, source_url: str) -> List[Candi
         # de kisebb (oldalsáv/footer) klaszternél csak sok találat esetén fogadjuk el
         return len(urls) >= (5 if depth(key) == 1 else 3)
 
+    # 0) ha a forrás URL-je egy szekcióra mutat (pl. /magazin/), az ottani klaszter nyer
+    if hint:
+        for key, urls in ranked:
+            if matches_section(key) and big_enough(key, urls):
+                return [Candidate(url=u, title=h) for u, h in urls.items()][:60]
     # 1) a legnagyobb, cikknek látszó klaszter (multi- és single-segment vegyesen)
     for key, urls in ranked:
         if big_enough(key, urls):
@@ -975,6 +1251,75 @@ def _heuristic_candidates(tree: LexborHTMLParser, source_url: str) -> List[Candi
         if depth(key) >= 2 and len(urls) >= 2:
             return [Candidate(url=u, title=h) for u, h in urls.items()][:60]
     return []
+
+
+def _parse_sitemap_list(text: str, base_url: str) -> List[Candidate]:
+    """Sitemap XML -> a forrás szekciójába eső URL-ek, legfrissebb lastmod szerint."""
+    base = normalize_url(base_url) or base_url
+    base_path = urlsplit(base).path.rstrip("/") + "/"
+    rows: List[Tuple[str, str]] = []
+    for m in re.finditer(r"<url\b[^>]*>(.*?)</url>", text, re.S | re.I):
+        block = m.group(1)
+        loc = re.search(r"<loc>\s*([^<]+?)\s*</loc>", block, re.I)
+        if not loc:
+            continue
+        lm = re.search(r"<lastmod>\s*([^<]+?)\s*</lastmod>", block, re.I)
+        u = normalize_url(html_lib.unescape(loc.group(1)), base)
+        if not u:
+            continue
+        path = urlsplit(u).path
+        if base_path != "/" and not (path.rstrip("/") + "/").startswith(base_path):
+            continue
+        if path.rstrip("/") + "/" == base_path:
+            continue
+        rows.append(((lm.group(1) if lm else ""), u))
+    rows.sort(key=lambda x: x[0], reverse=True)
+    out: List[Candidate] = []
+    seen: set = set()
+    for _, u in rows:
+        if u.casefold() in seen:
+            continue
+        seen.add(u.casefold())
+        out.append(Candidate(url=u, title=""))
+    return out
+
+
+def parse_list_api(text: str, base_url: str) -> List[Candidate]:
+    """JSON lista (pl. WordPress REST API) vagy sitemap XML -> cikk-jelöltek.
+
+    A JSON elemek sorrendjét megtartja; a sitemapot lastmod szerint csökkenőbe rendezi.
+    """
+    head = (text or "").lstrip()[:600].lower()
+    if head.startswith("<?xml") or "<urlset" in head or "<sitemapindex" in head:
+        return _parse_sitemap_list(text or "", base_url)
+    try:
+        data = json.loads(text or "")
+    except (ValueError, TypeError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("items") or data.get("results") or data.get("posts") or data.get("data") or []
+    if not isinstance(data, list):
+        return []
+    out: List[Candidate] = []
+    seen: set = set()
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        raw = row.get("link") or row.get("url") or row.get("href") or row.get("permalink") or ""
+        title = row.get("title")
+        if isinstance(title, dict):
+            title = title.get("rendered") or title.get("raw") or ""
+        if not isinstance(title, str):
+            title = ""
+        if "<" in title:
+            title = re.sub(r"<[^>]+>", "", title)
+        title = html_lib.unescape(title)
+        u = normalize_url(str(raw), base_url)
+        if not u or u.casefold() in seen:
+            continue
+        seen.add(u.casefold())
+        out.append(Candidate(url=u, title=_clean_hint(title)))
+    return out
 
 
 def extract_list_candidates(html: str, source_url: str, source: Optional[Source] = None) -> List[Candidate]:
@@ -1146,21 +1491,20 @@ def parse_feed(text: str, feed_url: str) -> List[FeedItem]:
             if term and term.lower() not in (c.lower() for c in categories):
                 categories.append(term)
         media_images: List[str] = []
+
+        def add_media(u: Optional[str]) -> None:
+            if u and not is_junk_image_url(u) and u not in media_images and u not in images:
+                media_images.append(u)
+
         for m in e.get("media_content") or []:
             if isinstance(m, dict) and m.get("url") and (m.get("medium") == "image" or str(m.get("type", "")).startswith("image/") or m.get("medium") is None):
-                u = normalize_url(m["url"], link)
-                if u and u not in media_images and u not in images:
-                    media_images.append(u)
+                add_media(normalize_url(m["url"], link))
         for m in e.get("media_thumbnail") or []:
             if isinstance(m, dict) and m.get("url"):
-                u = normalize_url(m["url"], link)
-                if u and u not in media_images and u not in images:
-                    media_images.append(u)
+                add_media(normalize_url(m["url"], link))
         for lk in e.get("links") or []:
             if isinstance(lk, dict) and lk.get("rel") == "enclosure" and str(lk.get("type", "")).startswith("image/"):
-                u = normalize_url(lk.get("href") or "", link)
-                if u and u not in media_images and u not in images:
-                    media_images.append(u)
+                add_media(normalize_url(lk.get("href") or "", link))
         all_images = images + media_images
         published = _feed_date(e, "published", "created", "updated")
         updated = _feed_date(e, "updated", "published")
