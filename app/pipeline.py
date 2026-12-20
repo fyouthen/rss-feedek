@@ -530,14 +530,40 @@ class Pipeline:
         write_if_changed(self.public_dir / "index.html", render_index_html(sources, states, self.base_url))
         write_if_changed(self.public_dir / "telefon.html", render_phone_html(sources, self.base_url))
         # egyetlen összesítő feed: minden forrás legfrissebb cikkei egy URL mögött
-        combined: List[Item] = []
-        for s in sources:
-            combined.extend(self.store.get_items(s.id, 2))
-        combined.sort(key=lambda it: (it.published_at or it.first_seen or ""), reverse=True)
+        combined = self._combined_items(sources)
         write_if_changed(
             self.public_dir / "all.xml",
-            render_combined_rss(sources, combined[:300], self.base_url),
+            render_combined_rss(sources, combined, self.base_url),
         )
+
+    def _combined_items(self, sources: List[Source]) -> List[Item]:
+        """Minden forrásból legalább egy saját cikk (link szerint deduplikálva), majd a legfrissebbek."""
+        per_source = {s.id: self.store.get_items(s.id, 5) for s in sources}
+        chosen: List[Item] = []
+        seen: set = set()
+
+        def add(it: Item) -> bool:
+            key = (it.link or it.guid or "").casefold()
+            if key in seen:
+                return False
+            seen.add(key)
+            chosen.append(it)
+            return True
+
+        # 1) minden forrásnak legalább egy (nem átfedő) cikke kerüljön be
+        for s in sources:
+            for it in per_source[s.id]:
+                if add(it):
+                    break
+        # 2) forrásonként még egy cikk, ha van nem átfedő
+        for s in sources:
+            for it in per_source[s.id]:
+                key = (it.link or it.guid or "").casefold()
+                if key not in seen:
+                    add(it)
+                    break
+        chosen.sort(key=lambda it: (it.published_at or it.first_seen or ""), reverse=True)
+        return chosen[:300]
 
     def render_all(self, sources: Optional[List[Source]] = None) -> int:
         sources = sources if sources is not None else load_sources(self.sources_dir)
