@@ -524,7 +524,10 @@ class Pipeline:
     def render_global(self, sources: Optional[List[Source]] = None) -> None:
         sources = sources if sources is not None else load_sources(self.sources_dir)
         states = self.store.all_states()
-        write_if_changed(self.public_dir / "opml.xml", render_opml(sources, self.base_url))
+        opml_xml = render_opml(sources, self.base_url)
+        write_if_changed(self.public_dir / "opml.xml", opml_xml)
+        # .opml kiterjesztésű másolat: mobilon sok olvasó ezt letöltésként kezeli
+        write_if_changed(self.public_dir / "rss-feedek.opml", opml_xml)
         write_if_changed(self.public_dir / "status.json", render_status_json(sources, states, self.base_url))
         write_if_changed(self.public_dir / "status.html", render_status_html(sources, states, self.base_url))
         write_if_changed(self.public_dir / "index.html", render_index_html(sources, states, self.base_url))

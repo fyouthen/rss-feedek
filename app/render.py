@@ -328,6 +328,7 @@ def render_index_html(sources: List[Source], states: Dict[str, Dict[str, Any]], 
     return f"""<!doctype html>
 <html lang="hu"><head><meta charset="utf-8"><title>RSS feedek</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="alternate" type="application/rss+xml" title="Összes feed" href="all.xml">
 <style>
 body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:2rem;color:#1a1a1a;background:#fafafa;max-width:60rem}}
 a{{color:#0b5cad}} h2{{font-size:1rem;margin:1.4rem 0 .3rem}} ul{{margin:0;padding-left:1.2rem;columns:2}}
@@ -375,7 +376,7 @@ ol{{line-height:1.5}} li{{margin:.25rem 0}} code{{background:#eee;padding:.05rem
 <h2>2) Mind a {n} feed külön-külön (OPML) – ha az app csoportokban szereti</h2>
 <p>Ez a {n} külön feedet tartalmazó OPML fájl. Ha az app „Import OPML from URL” opciót kínál, illeszd be ezt a linket. Ha csak fájlt kér, nyisd meg a linket és mentsd le.</p>
 <div class="url"><input id="opml" readonly value="{html.escape(opml_url)}"><button onclick="copy('opml',this)">Másolás</button></div>
-<p class="note"><a href="{html.escape(opml_url)}">opml.xml megnyitása</a> · az app ezután {n} külön feedet mutat, mindegyik a saját URL-jéről frissül.</p>
+<p class="note"><a href="{html.escape(opml_url)}">opml.xml megnyitása</a> · <a href="rss-feedek.opml" download="rss-feedek.opml"><strong>⬇ OPML fájl letöltése</strong></a> (ha az app csak fájlt fogad) · az app ezután {n} külön feedet mutat, mindegyik a saját URL-jéről frissül.</p>
 </div>
 
 <h2>Beállítás lépésekben</h2>

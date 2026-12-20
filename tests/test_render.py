@@ -140,3 +140,12 @@ def test_public_urls_and_phone_page():
     assert "https://rss.example.com/all.xml" in page
     assert "https://rss.example.com/opml.xml" in page
     assert "Másolás" in page
+
+
+def test_index_has_feed_autodiscovery_and_phone_has_opml_download():
+    from app.render import render_index_html
+    src = Source(id="a", url="https://a.hu", title="A")
+    idx = render_index_html([src], {"a": {"last_status": "ok"}}, "https://x.github.io/r/feeds")
+    assert 'rel="alternate"' in idx and 'href="all.xml"' in idx
+    phone = render_phone_html([src], "https://x.github.io/r/feeds")
+    assert 'download="rss-feedek.opml"' in phone
